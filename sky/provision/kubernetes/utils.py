@@ -1,5 +1,6 @@
 """Kubernetes utilities for SkyPilot."""
 import collections
+import contextlib
 import copy
 import dataclasses
 import datetime
@@ -15,8 +16,8 @@ import subprocess
 import threading
 import time
 import typing
-from typing import (Any, Callable, Dict, Iterable, List, Literal, Optional, Set,
-                    Tuple, Union)
+from typing import (Any, Callable, Dict, Iterable, Iterator, List, Literal,
+                    Optional, Set, Tuple, Union)
 
 import ijson
 
@@ -227,6 +228,7 @@ SUPPORTED_GPU_RESOURCE_KEYS = {
     'nvidia': 'nvidia.com/gpu',
     'intel_xe': 'gpu.intel.com/xe',
 }
+NVIDIA_MIG_RESOURCE_PREFIX = 'nvidia.com/mig-'
 TPU_RESOURCE_KEY = 'google.com/tpu'
 # AWS Neuron (Trainium/Inferentia) is advertised by the Neuron k8s device
 # plugin under this resource key.
@@ -3022,13 +3024,17 @@ def get_allocated_resources_by_node(
     """
     if context is None:
         context = get_current_kube_config_context_name()
-    non_included_pod_statuses = POD_STATUSES.copy()
-    status_filters = list(_ALLOCATING_POD_PHASES)
-    if status_filters is not None:
-        non_included_pod_statuses -= set(status_filters)
-        field_selector = ','.join(
-            [f'status.phase!={status}' for status in non_included_pod_statuses])
+    with _stream_pods_for_allocation(context) as pods:
+        return _sum_allocated_resources_by_node(pods, context)
 
+
+@contextlib.contextmanager
+def _stream_pods_for_allocation(
+        context: Optional[str]) -> Iterator[Iterable[V1Pod]]:
+    """Read allocation candidates from a single streamed pod list."""
+    excluded_phases = sorted(POD_STATUSES.difference(_ALLOCATING_POD_PHASES))
+    field_selector = ','.join(
+        f'status.phase!={phase}' for phase in excluded_phases)
     # Return raw urllib3.HTTPResponse object so that we can parse the json
     # more efficiently.
     response = kubernetes.core_api(context).list_pod_for_all_namespaces(
@@ -3036,11 +3042,25 @@ def get_allocated_resources_by_node(
         _preload_content=False,
         field_selector=field_selector)
     try:
-        return _sum_allocated_resources_by_node(
-            (V1Pod.from_dict(item_dict) for item_dict in ijson.items(
-                response, 'items.item', buf_size=IJSON_BUFFER_SIZE)), context)
+        yield (V1Pod.from_dict(item_dict) for item_dict in ijson.items(
+            response, 'items.item', buf_size=IJSON_BUFFER_SIZE))
     finally:
         response.release_conn()
+
+
+def _iter_scheduled_pods_for_allocation(
+        pods: Iterable[V1Pod]) -> Iterator[Tuple[str, V1Pod]]:
+    """Yield the assigned node and each pod counted for allocation."""
+    for pod in pods:
+        if pod.status.phase not in _ALLOCATING_POD_PHASES:
+            continue
+        if should_exclude_pod_from_gpu_allocation(pod):
+            logger.debug(
+                f'Excluding pod {pod.metadata.name} from resource count '
+                f'calculations on node {pod.spec.node_name}')
+            continue
+        if pod.spec.node_name:
+            yield pod.spec.node_name, pod
 
 
 def _sum_allocated_resources_by_node(
@@ -3056,17 +3076,7 @@ def _sum_allocated_resources_by_node(
     allocated_qty_by_node: Dict[str, int] = collections.defaultdict(int)
     allocated_cpu_memory_by_node: Dict[str, Tuple[
         float, float]] = collections.defaultdict(lambda: (0.0, 0.0))
-    for pod in pods:
-        if pod.status.phase not in _ALLOCATING_POD_PHASES:
-            continue
-        if should_exclude_pod_from_gpu_allocation(pod):
-            logger.debug(
-                f'Excluding pod {pod.metadata.name} from resource count '
-                f'calculations on node {pod.spec.node_name}')
-            continue
-        if not pod.spec.node_name:
-            continue
-
+    for node_name, pod in _iter_scheduled_pods_for_allocation(pods):
         # Iterate over all the containers in the pod and sum the resources
         pod_allocated_qty = 0
         pod_allocated_cpu = 0.0
@@ -3087,14 +3097,45 @@ def _sum_allocated_resources_by_node(
                         requests['memory'], unit='G')
 
         if pod_allocated_qty > 0:
-            allocated_qty_by_node[pod.spec.node_name] += pod_allocated_qty
+            allocated_qty_by_node[node_name] += pod_allocated_qty
         if pod_allocated_cpu > 0 or pod_allocated_memory_gb > 0:
             current_cpu, current_memory = allocated_cpu_memory_by_node[
-                pod.spec.node_name]
-            allocated_cpu_memory_by_node[pod.spec.node_name] = (
-                current_cpu + pod_allocated_cpu,
-                current_memory + pod_allocated_memory_gb)
+                node_name]
+            allocated_cpu_memory_by_node[node_name] = (current_cpu +
+                                                       pod_allocated_cpu,
+                                                       current_memory +
+                                                       pod_allocated_memory_gb)
     return allocated_qty_by_node, allocated_cpu_memory_by_node
+
+
+@_retry_on_error(resource_type='pod')
+def get_allocated_gpu_resources_by_node(
+    *,
+    context: Optional[str] = None,
+) -> Dict[str, Dict[str, int]]:
+    """Get allocated GPU quantities by node name and Kubernetes resource key.
+
+    Includes supported full GPUs and NVIDIA MIG profiles. Counts requests in
+    one streamed pod list using the same phase and exclusion rules as
+    `get_allocated_resources_by_node`.
+    """
+    if context is None:
+        context = get_current_kube_config_context_name()
+
+    full_gpu_keys = set(SUPPORTED_GPU_RESOURCE_KEYS.values())
+    custom_gpu_key = os.getenv('CUSTOM_GPU_RESOURCE_KEY')
+    if custom_gpu_key:
+        full_gpu_keys.add(custom_gpu_key)
+    allocated_by_node: Dict[str, Dict[str, int]] = {}
+    with _stream_pods_for_allocation(context) as pods:
+        for node_name, pod in _iter_scheduled_pods_for_allocation(pods):
+            for container in pod.spec.containers:
+                for key, value in (container.resources.requests or {}).items():
+                    if key in full_gpu_keys or key.startswith(
+                            NVIDIA_MIG_RESOURCE_PREFIX):
+                        resources = allocated_by_node.setdefault(node_name, {})
+                        resources[key] = resources.get(key, 0) + int(value)
+    return allocated_by_node
 
 
 @_retry_on_error(resource_type='pod')

@@ -5,6 +5,8 @@
 import collections
 import copy
 import datetime
+import io
+import json
 import os
 import re
 import tempfile
@@ -1415,6 +1417,106 @@ def test_low_priority_pod_filtering():
             'accelerator_count'] == 8
         assert node_info.node_info_dict['gpu-node'].free[
             'accelerators_available'] == 6
+
+
+def test_get_allocated_gpu_resources_by_node():
+    """Counts full GPUs and MIG in one stream with SkyPilot's pod filters."""
+    nvidia = 'nvidia.com/gpu'
+    amd = 'amd.com/gpu'
+    intel = 'gpu.intel.com/xe'
+    mig_small = 'nvidia.com/mig-1g.31gb'
+    mig_large = 'nvidia.com/mig-2g.63gb'
+
+    def pod(name, node, phase, requests, namespace='default'):
+        return {
+            'metadata': {
+                'name': name,
+                'namespace': namespace
+            },
+            'status': {
+                'phase': phase
+            },
+            'spec': {
+                'nodeName': node,
+                'containers': [{
+                    'resources': {
+                        'requests': values
+                    }
+                } for values in requests],
+            },
+        }
+
+    response = io.BytesIO(
+        json.dumps({
+            'items': [
+                pod('running', 'mixed', 'Running', [{
+                    nvidia: '2',
+                    'cpu': '1'
+                }, {
+                    mig_small: '1'
+                }]),
+                pod('pending', 'mixed', 'Pending', [{
+                    mig_small: '2'
+                }, {
+                    mig_large: '1'
+                }]),
+                pod('amd', 'amd', 'Running', [{
+                    amd: '2'
+                }]),
+                pod('intel', 'intel', 'Running', [{
+                    intel: '3'
+                }]),
+                pod('unknown', 'mixed', 'Unknown', [{
+                    mig_small: '99'
+                }]),
+                pod('succeeded', 'mixed', 'Succeeded', [{
+                    nvidia: '99'
+                }]),
+                pod('failed', 'amd', 'Failed', [{
+                    amd: '99'
+                }]),
+                pod('unscheduled', None, 'Pending', [{
+                    mig_small: '99'
+                }]),
+                pod('verification',
+                    'mixed',
+                    'Running', [{
+                        mig_small: '99'
+                    }],
+                    namespace='cw-hpc-verification'),
+                pod('cpu-only', 'cpu', 'Running', [{
+                    'cpu': '1'
+                }]),
+            ],
+        }).encode())
+    response.release_conn = mock.Mock()
+
+    with patch.object(utils.kubernetes, 'core_api') as core_api:
+        list_pods = core_api.return_value.list_pod_for_all_namespaces
+        list_pods.return_value = response
+        allocated = utils.get_allocated_gpu_resources_by_node(context='test')
+
+    assert allocated == {
+        'mixed': {
+            nvidia: 2,
+            mig_small: 3,
+            mig_large: 1
+        },
+        'amd': {
+            amd: 2
+        },
+        'intel': {
+            intel: 3
+        },
+    }
+    core_api.assert_called_once_with('test')
+    list_pods.assert_called_once_with(
+        _request_timeout=utils.kubernetes.API_TIMEOUT,
+        _preload_content=False,
+        field_selector=('status.phase!=Failed,status.phase!=Succeeded,'
+                        'status.phase!=Terminating,status.phase!=Unknown'),
+    )
+    response.release_conn.assert_called_once()
 
 
 def test_should_exclude_pod_from_gpu_allocation():
