@@ -5,6 +5,7 @@ import contextlib
 import dataclasses
 import enum
 import functools
+import json
 import os
 import pathlib
 import shutil
@@ -20,7 +21,6 @@ import uuid
 import anyio
 import colorama
 import filelock
-import orjson
 
 from sky import exceptions
 from sky import global_user_state
@@ -220,8 +220,8 @@ class Request:
             entrypoint=self.entrypoint.__name__,
             request_body=self.request_body.model_dump_json(),
             status=self.status.value,
-            return_value=orjson.dumps(None).decode('utf-8'),
-            error=orjson.dumps(None).decode('utf-8'),
+            return_value='null',
+            error='null',
             pid=None,
             created_at=self.created_at,
             schedule_type=self.schedule_type.value,
@@ -249,7 +249,7 @@ class Request:
                 request_body=encoders.pickle_and_encode(self.request_body),
                 status=self.status.value,
                 return_value=serializer(self.return_value),
-                error=orjson.dumps(self.error).decode('utf-8'),
+                error=return_value_serializers.default_serializer(self.error),
                 pid=self.pid,
                 created_at=self.created_at,
                 schedule_type=self.schedule_type.value,
@@ -282,8 +282,8 @@ class Request:
                 entrypoint=decoders.decode_and_unpickle(payload.entrypoint),
                 request_body=decoders.decode_and_unpickle(payload.request_body),
                 status=RequestStatus(payload.status),
-                return_value=orjson.loads(payload.return_value),
-                error=orjson.loads(payload.error),
+                return_value=json.loads(payload.return_value),
+                error=json.loads(payload.error),
                 pid=payload.pid,
                 created_at=payload.created_at,
                 schedule_type=ScheduleType(payload.schedule_type),
@@ -341,11 +341,10 @@ def encode_requests(requests: List[Request]) -> List[payloads.RequestPayload]:
             entrypoint=request.entrypoint.__name__
             if request.entrypoint is not None else '',
             request_body=request.request_body.model_dump_json()
-            if request.request_body is not None else
-            orjson.dumps(None).decode('utf-8'),
+            if request.request_body is not None else 'null',
             status=request.status.value,
-            return_value=orjson.dumps(None).decode('utf-8'),
-            error=orjson.dumps(None).decode('utf-8'),
+            return_value='null',
+            error='null',
             pid=None,
             created_at=request.created_at,
             schedule_type=request.schedule_type.value,
@@ -386,9 +385,9 @@ def _update_request_row_fields(
     if 'user_id' not in fields:
         content['user_id'] = ''
     if 'return_value' not in fields:
-        content['return_value'] = orjson.dumps(None).decode('utf-8')
+        content['return_value'] = 'null'
     if 'error' not in fields:
-        content['error'] = orjson.dumps(None).decode('utf-8')
+        content['error'] = 'null'
     if 'schedule_type' not in fields:
         content['schedule_type'] = ScheduleType.SHORT.value
     # Optional fields in RequestPayload
