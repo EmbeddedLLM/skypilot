@@ -22,6 +22,7 @@ from sky.server.requests.requests import RequestStatus
 from sky.server.requests.requests import ScheduleType
 from sky.server.requests.serializers import decoders
 from sky.server.requests.serializers import encoders
+from sky.server.requests.serializers import return_value_serializers
 
 
 def dummy():
@@ -2485,3 +2486,13 @@ async def test_kill_requests_unscoped_cancels_all(isolated_database):
     cancelled = requests.kill_requests(request_ids=['shutdown-a', 'shutdown-b'],
                                        user_id=None)
     assert set(cancelled) == {'shutdown-a', 'shutdown-b'}
+
+
+def test_json_request_result_wire_format():
+    """Ensures request results remain readable by clients that consume JSON text."""
+    serialized = return_value_serializers.default_serializer({
+        'cluster': 'Montréal',
+        'cost': float('nan'),
+    })
+    assert isinstance(serialized, str)
+    assert json.loads(serialized) == {'cluster': 'Montréal', 'cost': None}
