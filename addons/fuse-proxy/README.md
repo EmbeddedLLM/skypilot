@@ -39,29 +39,11 @@ spec:
       name: fusermount-shared-dir
 ```
 
-4. Mask the `fusermount` binary in an init-container or in init script in your application container:
+4. Before enabling SSH, mask both helper names in the application container. The [Kubernetes pod template](../../sky/templates/kubernetes-ray.yml.j2) shows the complete startup sequence.
 
-```bash
-# Install fuse2 and fuse3
-apt-get install -y fuse fuse3
-# Locate the original fusermount binary.
-FUSERMOUNT_PATH=$(which fusermount)
-if [ -z "$FUSERMOUNT_PATH" ]; then
-    echo "Error: fusermount binary not found"
-    exit 1
-fi
-FOURSMOUNE3_PATH=$(which fusemount3)
-if [ -z "$FOURSMOUNE3_PATH" ]; then
-    echo "Error: fusemount3 binary not found"
-    exit 1
-fi
-# The -original suffix is crucial: the server will enter the mnt namespace of application container and find the original fusermount binary
-# by searching `fusermount-original` executable in PATH.
-cp -p "$FUSERMOUNT_PATH" "${FUSERMOUNT_PATH}-original"
-# Mask the fusermount/fusemount3 binary by the shim provided by fusermount-server.
-ln -sf /var/run/fusermount/fusermount-shim "$FUSERMOUNT_PATH"
-ln -sf /var/run/fusermount/fusermount-shim "$FOURSMOUNE3_PATH"
-```
+   Either `fusermount` or `fusermount3` is sufficient. On Ubuntu, installing `fuse3` can replace `fuse`. If neither helper is available, install one FUSE implementation. Copy the original executable to `/bin/fusermount-original` before replacing either name because the two names can refer to the same executable. The server runs this copy in the application's mount namespace.
+
+   Point both names at `/var/run/fusermount/fusermount-shim` and expose `/var/run/fusermount/fusermount-wrapper` as `/bin/fusermount-wrapper`. Verify that `fusermount -V` and `fusermount3 -V` both run the shim before granting access.
 
 ## How it Works
 
