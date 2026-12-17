@@ -402,6 +402,23 @@ Add release notes manually on GitHub. See the
         <code>6444f96</code>.
       </td>
     </tr>
+    <tr>
+      <td><b>[Kubernetes] Skip APT on prepared pods and reuse either FUSE helper</b></td>
+      <td><code>b8e6d6d</code></td>
+      <td>
+        <code>sky/templates/kubernetes-ray.yml.j2</code><br>
+        <code>tests/unit_tests/kubernetes/test_bootstrap.py</code><br>
+        <code>docs/source/reference/kubernetes/kubernetes-getting-started.rst</code><br>
+        <code>addons/fuse-proxy/README.md</code>
+      </td>
+      <td>
+        Pods with all dependencies installed skip APT. Ubuntu can replace
+        <code>fuse</code> when installing <code>fuse3</code>, so the bootstrap
+        reuses either helper. When FUSE proxying is enabled, it saves the
+        original and masks both names before SSH starts. Required package
+        and SSH failures stop setup.
+      </td>
+    </tr>
   </tbody>
 </table>
 
@@ -487,6 +504,7 @@ git cherry-pick 44d09ea  # Allow Click 8.2.1+ while excluding 8.2.0 and 9.x
 git cherry-pick 12bd32c  # Mark wheel releases as latest (not prereleases)
 # Keep reused replicas routable on count-only serve updates (3 commits, in order):
 git cherry-pick 7f89638 6444f96 82fc2fb
+git cherry-pick b8e6d6d  # Skip APT on prepared pods and reuse either FUSE helper
 # Resolve any conflicts if upstream changed the same files
 
 # 4. Push new branch
