@@ -439,7 +439,10 @@ FAQs
 
 * **I am using a custom image. How can I speed up the pod startup time?**
 
-  You can pre-install SkyPilot dependencies in your custom image to speed up the pod startup time. Simply add these lines at the end of your Dockerfile:
+  Pre-install the system dependencies in your image so SkyPilot can skip APT during pod startup.
+  Either :code:`fuse` or :code:`fuse3` is sufficient. If the image already provides :code:`fusermount`
+  or :code:`fusermount3`, omit :code:`fuse` from the example. Remove the SSH host keys during the build
+  so each pod generates its own keys at startup.
 
   .. code-block:: dockerfile
 
@@ -447,7 +450,8 @@ FAQs
 
     # Install system dependencies
     RUN apt update -y && \
-        apt install git gcc rsync sudo patch openssh-server pciutils fuse unzip socat netcat-openbsd curl -y && \
+        apt install git gcc rsync sudo patch openssh-server pciutils fuse unzip socat netcat-openbsd curl wget -y && \
+        rm -f /etc/ssh/ssh_host_* && \
         rm -rf /var/lib/apt/lists/*
 
     # Install conda and other python dependencies
