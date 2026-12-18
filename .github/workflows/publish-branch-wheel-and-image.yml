@@ -1,4 +1,4 @@
-name: Publish Branch Wheel
+name: Publish Branch Wheel and Image
 
 on:
   push:
@@ -11,6 +11,8 @@ permissions:
 jobs:
   publish:
     runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.reserve.outputs.version }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -22,6 +24,7 @@ jobs:
           python-version: '3.10'
 
       - name: Reserve wheel version
+        id: reserve
         env:
           SOURCE_BRANCH: ${{ github.ref_name }}
           GH_TOKEN: ${{ github.token }}
@@ -73,9 +76,17 @@ jobs:
               counter += 1
 
           print(f'Reserved wheel version: {version}')
-          init.write_text(re.sub(r'^__version__ = .*$', f"__version__ = '{version}'", content, flags=re.M))
+          # Record the commit as well: the version rewrite makes the tree dirty,
+          # so setup.py would otherwise stamp the wheel with '<sha>-dirty'.
+          for name, value in (('__version__', version), ('_SKYPILOT_COMMIT_SHA', sha)):
+              content, count = re.subn(rf'^{name} = .*$', f"{name} = '{value}'", content, flags=re.M)
+              if count != 1:
+                  raise RuntimeError(f'Expected one {name} line in {init}, found {count}')
+          init.write_text(content)
           with open(os.environ['GITHUB_ENV'], 'a') as env:
               env.write(f'WHEEL_VERSION={version}\n')
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as out:
+              out.write(f'version={version}\n')
           PY
 
       - name: Build wheel
@@ -91,3 +102,69 @@ jobs:
           gh release create "wheel-$WHEEL_VERSION" dist/*.whl \
             --verify-tag --title "SkyPilot $WHEEL_VERSION" \
             --notes '' --latest
+
+  # Builds the API server image from source (so it includes the dashboard,
+  # unlike the wheel) under the version reserved above. The tag is therefore
+  # as unique as the wheel's and names the same commit.
+  image:
+    needs: publish
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    env:
+      IMAGE: ghcr.io/embeddedllm/skypilot
+      WHEEL_VERSION: ${{ needs.publish.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Stamp version
+        run: |
+          : "${WHEEL_VERSION:?no version was reserved}"
+          # Docker tags cannot contain '+': 0.14.3+ellm.20261123.1 is tagged
+          # v0.14.3-ellm.20261123.1.
+          echo "IMAGE_TAG=v${WHEEL_VERSION/+/-}" >> "$GITHUB_ENV"
+          # Record the commit here: inside the Docker build the tree always
+          # looks dirty, because .dockerignore drops tracked files.
+          sed -i \
+            -e "s/^__version__ = .*/__version__ = '$WHEEL_VERSION'/" \
+            -e "s/^_SKYPILOT_COMMIT_SHA = .*/_SKYPILOT_COMMIT_SHA = '$GITHUB_SHA'/" \
+            sky/__init__.py
+          grep -Fx "__version__ = '$WHEEL_VERSION'" sky/__init__.py
+          grep -Fx "_SKYPILOT_COMMIT_SHA = '$GITHUB_SHA'" sky/__init__.py
+
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      # The reserved version is unique among CI builds; this also protects a
+      # tag that someone pushed by hand.
+      - name: Refuse to overwrite an existing tag
+        run: |
+          if output=$(docker buildx imagetools inspect "$IMAGE:$IMAGE_TAG" 2>&1); then
+            echo "::error::$IMAGE:$IMAGE_TAG already exists; refusing to overwrite it."
+            exit 1
+          fi
+          # Only a missing tag may go on. A registry or auth error says nothing
+          # about whether the tag exists.
+          if ! grep -q ': not found$' <<< "$output"; then
+            echo "::error::Could not check whether $IMAGE:$IMAGE_TAG exists."
+            echo "$output"
+            exit 1
+          fi
+
+      - name: Build and push image
+        uses: docker/build-push-action@v6
+        with:
+          # Build the stamped checkout, not a fresh clone of the ref.
+          context: .
+          platforms: linux/amd64
+          push: true
+          tags: ${{ env.IMAGE }}:${{ env.IMAGE_TAG }}
