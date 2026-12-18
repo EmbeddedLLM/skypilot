@@ -15,9 +15,10 @@
 
 <h3>📦 Branch Wheels</h3>
 
-Every push to `ellm-0.14.3` runs **Actions → Publish Branch Wheel**, which
+Every push to `ellm-0.14.3` runs **Actions → Publish Branch Wheel and Image**, which
 builds a wheel for the pushed commit and publishes it as a GitHub release
-marked **Latest**. Add release notes manually on GitHub. See the
+marked **Latest**. Add release notes manually on GitHub. The same run then
+pushes a Docker image built from that commit under the matching version. See the
 [publishing guide](docs/branch-wheels.md).
 
 <h3>🐳 Image Tags</h3>
@@ -29,6 +30,7 @@ marked **Latest**. Add release notes manually on GitHub. See the
   <tbody>
     <tr><td><code>v0.14.3</code></td><td>Stable, production-ready build based on upstream v0.14.3</td></tr>
     <tr><td><code>v0.14.3-dev</code></td><td>Development build off <code>ellm-0.14.3</code> branch, not yet stable</td></tr>
+    <tr><td><code>v0.14.3-ellm.YYYYMMDD.N</code></td><td>Built by CI on every push to <code>ellm-0.14.3</code>; matches wheel <code>0.14.3+ellm.YYYYMMDD.N</code> and is never overwritten</td></tr>
   </tbody>
 </table>
 
@@ -253,20 +255,25 @@ lists the original `ellm-0.12.0` hashes and how the port differs from them.
     </tr>
     <tr>
       <td><b>[CI] Publish branch wheels to GitHub Releases</b></td>
-      <td><code>d24209c</code></td>
+      <td><code>d24209c</code><br>(image build <code>34fff7d</code>)</td>
       <td>
         <code>b43391c</code>, <code>64919e5</code>, <code>12bd32c</code>,
         <code>6ef650c</code>
       </td>
       <td>
-        <code>.github/workflows/publish-branch-wheel.yml</code><br>
+        <code>.github/workflows/publish-branch-wheel-and-image.yml</code><br>
         <code>docs/branch-wheels.md</code>
       </td>
       <td>
         Each push to <code>ellm-0.14.3</code> reserves a unique
         <code>wheel-0.14.3+ellm.YYYYMMDD.N</code> tag, builds the wheel and
         publishes it as a regular release marked Latest. The wheel does not
-        include the dashboard.
+        include the dashboard.<br>
+        <code>34fff7d</code> renames the workflow from
+        <code>publish-branch-wheel.yml</code> and adds a job that builds the
+        API server image from the same commit, dashboard included, and pushes
+        it as <code>ghcr.io/embeddedllm/skypilot:v0.14.3-ellm.YYYYMMDD.N</code>.
+        An existing tag is never overwritten.
       </td>
     </tr>
   </tbody>
@@ -354,6 +361,7 @@ git cherry-pick 0e5ec26  # tar over kubectl exec; exec stream hang fixes
 git cherry-pick 06ac042  # Make tar-rsync debug logging opt-in (depends on 0e5ec26)
 git cherry-pick c322f1b  # Keep reused serve replicas routable
 git cherry-pick d24209c  # Publish branch wheels
+git cherry-pick 34fff7d  # Publish the API server image too (depends on d24209c)
 # Resolve any conflicts if upstream changed the same files, and check first
 # whether upstream has absorbed a patch (see "Not carried over" above).
 
@@ -361,7 +369,7 @@ git cherry-pick d24209c  # Publish branch wheels
 git push origin ellm-{new_version}
 ```
 
-> After creating the new branch, update this README (**Upstream version**, **Branch**, **Image**, and the commit hashes in the patch table), the branch filter in `.github/workflows/publish-branch-wheel.yml` and the branch name in `docs/branch-wheels.md`. Build and push the new image as `ghcr.io/embeddedllm/skypilot:v{new_version}`.
+> After creating the new branch, update this README (**Upstream version**, **Branch**, **Image**, and the commit hashes in the patch table), the branch filter in `.github/workflows/publish-branch-wheel-and-image.yml` and the branch name in `docs/branch-wheels.md`. Build and push the new image as `ghcr.io/embeddedllm/skypilot:v{new_version}`.
 
 ---
 
