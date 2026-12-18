@@ -1,5 +1,6 @@
 """Unit tests for sky.server.requests.requests module."""
 import asyncio
+import json
 import logging
 import pathlib
 import time
@@ -14,6 +15,7 @@ from sky.server.requests import payloads
 from sky.server.requests import requests
 from sky.server.requests.requests import RequestStatus
 from sky.server.requests.requests import ScheduleType
+from sky.server.requests.serializers import return_value_serializers
 
 
 def dummy():
@@ -1838,3 +1840,13 @@ async def test_get_requests_with_prefix(isolated_database, test_async):
         assert req.finished_at is None
         assert req.should_retry is False
         assert req.status_msg is None
+
+
+def test_json_request_result_wire_format():
+    """Ensures request results remain readable by clients that consume JSON text."""
+    serialized = return_value_serializers.default_serializer({
+        'cluster': 'Montréal',
+        'cost': float('nan'),
+    })
+    assert isinstance(serialized, str)
+    assert json.loads(serialized) == {'cluster': 'Montréal', 'cost': None}

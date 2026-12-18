@@ -1,14 +1,15 @@
+import json
 import os
 import tempfile
 import time
 from unittest import mock
 
 import numpy as np
-import orjson
 import pandas as pd
 import pytest
 
 from sky.catalog import common as catalog_common
+from sky.server.requests.serializers import return_value_serializers
 from sky.utils import annotations
 
 
@@ -187,7 +188,7 @@ def test_get_hourly_cost_returns_python_float():
     """Test that get_hourly_cost_impl returns Python float, not numpy.float64.
 
     This is a regression test for GitHub issue #7969 where numpy.float64
-    values couldn't be serialized by orjson in the API server.
+    values couldn't be serialized by the API server.
     """
     df = pd.DataFrame([
         {
@@ -221,7 +222,7 @@ def test_get_hourly_cost_returns_python_float():
 
 
 def test_catalog_prices_are_json_serializable():
-    """Test that catalog prices can be serialized with orjson.
+    """Test that catalog prices can be serialized by the API server.
 
     This is a regression test for GitHub issue #7969 where the API server
     failed to serialize cost_report responses containing numpy.float64 values.
@@ -242,13 +243,13 @@ def test_catalog_prices_are_json_serializable():
                                                zone=None)
 
     # Should serialize without TypeError
-    serialized = orjson.dumps(cost)
-    assert serialized == b'2.5'
+    serialized = return_value_serializers.default_serializer(cost)
+    assert serialized == '2.5'
 
     # Should also work in a dict (simulating API response)
     response = {'total_cost': cost}
-    serialized_dict = orjson.dumps(response)
-    assert orjson.loads(serialized_dict) == {'total_cost': 2.5}
+    serialized_dict = return_value_serializers.default_serializer(response)
+    assert json.loads(serialized_dict) == {'total_cost': 2.5}
 
 
 # Synthetic catalog DataFrame for local disk tests.
